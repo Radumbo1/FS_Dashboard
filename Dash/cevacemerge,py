@@ -1,0 +1,283 @@
+import tkinter as tk
+from tkinter import simpledialog
+import time
+import can
+import subprocess
+import threading
+import RPi.GPIO as GPIO
+import random as random 
+def instantRunThread(function_name):
+    thread = threading.Thread(target=function_name)
+    thread.start()
+    thread.join(0.001)
+    return thread
+ 
+ 
+class CANread:
+    """ Continuously read MCP values to array (can_buffer) for quick and easy access """
+    can_buffer = {}
+    can_bus = 0
+    readThread = 0
+    channel = 'can0'
+    last_message = ''
+ 
+    def __init__(self, channel='can0', interface='socketcan', baud=125000):
+        print("Init CAN " + channel)
+        ip_status_can = subprocess.check_output(['ip', 'addr'], text=True)
+        if ip_status_can.find(
+                channel + ': <NOARP,UP,LOWER_UP,ECHO> mtu 16 qdisc pfifo_fast state UP group default') == -1:
+            subprocess.call(['sudo', 'ip', 'link', 'set', channel, 'up', 'type', 'can', 'bitrate', int(baud)])
+        self.can_bus = can.Bus(bustype=interface, channel=channel, bitrate=baud)
+        self.readThread = instantRunThread(self.Read_CAN)
+        self.channel = channel
+ 
+    def Read_CAN(self):
+        global data
+        while True:
+            for msg in self.can_bus:
+                hexdata = msg.data.hex()
+                self.can_buffer[hex(msg.arbitration_id).replace('0x', '')] = {'timestamp': msg.timestamp,
+                                                                              'data': [hexdata[i:i + 2] for i in
+                                                                                       range(0, len(hexdata), 2)],
+                                                                              'msg': msg.data,
+                                                                              'aid': msg.arbitration_id}
+                self.last_message = msg.timestamp
+                print("MERGE")
+                if str(msg.data[0]) == '1':
+                    print("READS DATA")
+                    data['viteza'] = str(msg.data[1])
+                    data['tempBatHV'] = str(msg.data[2])
+                    data['socHV'] = str(msg.data[3])
+                    data['socLV'] = str(msg.data[4])
+                    data['tempLV'] = str(msg.data[5])
+                    data['tempMot1'] = str(msg.data[6])
+                    data['tempMot2'] = str(msg.data[7])
+                if str(msg.data[0]) == '2':
+                    data['tempCont1'] = str(msg.data[1])
+                    data['tempCont2'] = str(msg.data[2])
+            time.sleep(0.005)
+ 
+    def canSend(self, can_id, can_data):
+        pass
+ 
+ 
+class SampleApp(tk.Tk):
+    def __init__(self):
+        tk.Tk.__init__(self)
+        self._frame = None
+        self.aux = tk.IntVar()
+        self.aux.trace('w', self.change_screen)  # Monitor changes in the variable aux
+        self.switch_frame(StartPage)
+        self.geometry("800x480")  # Adjusted window size to fit new layout
+        self.input_thread = threading.Thread(target=self.read_input)
+        self.input_thread.daemon = True
+        self.input_thread.start()
+ 
+    def switch_frame(self, frame_class):
+        new_frame = frame_class(self)
+        if self._frame is not None:
+            self._frame.destroy()
+        self._frame = new_frame
+        self._frame.pack(fill="both", expand=True)
+ 
+    def change_screen(self, *args):
+        if self.aux.get() == 0:
+            self.switch_frame(StartPage)
+        else:
+            self.switch_frame(NextPage)
+ 
+    def read_input(self):
+        previous_value = -1
+        count = 0
+        while True:
+            try:
+                value = GPIO.input(10)
+                if value != previous_value:
+                    if previous_value == 0 and value == 1:
+                        print(count)
+                        if count % 2 == 0:
+                            self.safe_set_aux(0)
+                            count = count + 1
+                        else:
+                            self.safe_set_aux(1)
+                            count = count + 1
+                previous_value = value
+                time.sleep(0.1)
+            except ValueError:
+                print("Invalid input. Please enter an integer.")
+ 
+    def safe_set_aux(self, value):
+        self.after(0, self.aux.set, value)
+ 
+ 
+class StartPage(tk.Frame):
+    def __init__(self, master):
+        tk.Frame.__init__(self, master, bg='white')
+        global data
+ 
+        # Load icons
+        self.icons = {
+            'air': {
+                'red': tk.PhotoImage(file="icons/air_red.png"),
+                'yellow': tk.PhotoImage(file="icons/air_yellow.png"),
+                'green': tk.PhotoImage(file="icons/air_green.png")
+            },
+            'prechg': {
+                'red': tk.PhotoImage(file="icons/pre_red.png"),
+                'yellow': tk.PhotoImage(file="icons/pre_yellow.png"),
+                'green': tk.PhotoImage(file="icons/pre_green.png")
+            },
+            'sdc': {
+                'red': tk.PhotoImage(file="icons/sdc_red.png"),
+                'green': tk.PhotoImage(file="icons/sdc_green.png")
+            }
+        }
+ 
+        # Create frames for layout
+        top_frame = tk.Frame(self, bg='white')
+        top_frame.pack(side=tk.TOP, pady=10)
+ 
+        middle_frame = tk.Frame(self, bg='white')
+        middle_frame.pack(side=tk.TOP, pady=10)
+ 
+        bottom_frame = tk.Frame(self, bg='white')
+        bottom_frame.pack(side=tk.TOP, pady=10)
+ 
+        # Top frame icons
+        self.air_icon = tk.Label(top_frame, image=self.icons['air']['red'], bg='white')
+        self.air_icon.pack(side=tk.LEFT, padx=5)
+ 
+        self.prechg_icon = tk.Label(top_frame, image=self.icons['prechg']['red'], bg='white')
+        self.prechg_icon.pack(side=tk.LEFT, padx=5)
+ 
+        self.sdc_icon = tk.Label(top_frame, image=self.icons['sdc']['red'], bg='white')
+        self.sdc_icon.pack(side=tk.LEFT, padx=5)
+ 
+        # Middle frame: SoC, Battery Temp
+        self.soc_label = tk.Label(middle_frame, text=f"{data['socHV']}%", font=("Helvetica", 40), bg='white')
+        self.soc_label.pack(side=tk.LEFT, padx=20)
+ 
+        self.battery_temp_label = tk.Label(middle_frame, text=f"{data['tempBatHV']}°C", font=("Helvetica", 40),
+                                           bg='white')
+        self.battery_temp_label.pack(side=tk.LEFT, padx=20)
+ 
+        # Bottom frame: Speed
+        self.speed_label = tk.Label(bottom_frame, text=f"{data['viteza']}", font=("Helvetica", 64), bg='white')
+        self.speed_label.pack(side=tk.LEFT, padx=20)
+ 
+        self.update_values()
+ 
+    def update_values(self):
+        global data
+        # Mock data updates for testing
+        data['socHV'] = random.randint(50, 100)
+        data['viteza'] = random.randint(0, 200)
+        data['tempBatHV'] = random.randint(20, 40)
+ 
+        self.soc_label.config(text=f"{data['socHV']}%")
+        self.speed_label.config(text=f"{data['viteza']}")
+        self.battery_temp_label.config(text=f"{data['tempBatHV']}°C")
+ 
+        # Simulate icon color changes
+        air_state = random.choice(['red', 'yellow', 'green'])
+        self.air_icon.config(image=self.icons['air'][air_state])
+ 
+        prechg_state = random.choice(['red', 'yellow', 'green'])
+        self.prechg_icon.config(image=self.icons['prechg'][prechg_state])
+ 
+        sdc_state = random.choice(['red', 'green'])
+        self.sdc_icon.config(image=self.icons['sdc'][sdc_state])
+ 
+        self.after(1000, self.update_values)
+ 
+ 
+class NextPage(tk.Frame):
+    def __init__(self, master):
+        tk.Frame.__init__(self, master, bg='white')
+        self.data = data
+ 
+        self.text_widget = tk.Text(self, font=("Helvetica", 16), bg='white', wrap="word")
+        self.text_widget.pack(expand=True, fill='both')
+ 
+        self.update_text()
+ 
+    def update_text(self):
+        self.text_widget.delete(1.0, tk.END)
+        for key, value in self.data.items():
+            self.text_widget.insert(tk.END, f"{key}: {value}\n")
+        self.after(1000, self.update_text)
+ 
+    def update_values(self):
+        global data
+        # Mock data updates for testing
+        data['socHV'] = random.randint(50, 100)
+        data['viteza'] = random.randint(0, 200)
+        data['tempBatHV'] = random.randint(20, 40)
+ 
+        self.speed_label.config(text=f"{data['viteza']}")
+        self.soc_label.config(text=f"{data['socHV']}%")
+        self.rpm_label.config(text=f"{data['socLV']}")
+ 
+        self.soc_pb.update(data['socHV'])
+ 
+        self.after(1000, self.update_values)
+ 
+ 
+class ProgressBar:
+    def __init__(self, master, width=300, height=20, fill_color='green', min=0, max=100, rising=True):
+        self.master = master
+        self.width = width
+        self.height = height
+        self.fill_color = fill_color
+        self.min = min
+        self.max = max
+        self.rising = rising
+        self.canvas = tk.Canvas(master, width=width, height=height, bg='white')
+        self.rect = self.canvas.create_rectangle(0, 0, 0, height, fill=fill_color)
+ 
+    def grid(self, row, column, **kw):
+        self.canvas.grid(row=row, column=column, **kw)
+ 
+    def pack(self, **kw):
+        self.canvas.pack(**kw)
+ 
+    def draw_gradient(self, value):
+        self.canvas.delete(tk.ALL)
+        color = self.get_color(value)
+        value = (value - self.min) / (self.max - self.min) * self.width
+        self.canvas.create_rectangle(0, 0, value, self.height, fill=color)
+ 
+    def update(self, value):
+        self.draw_gradient(value)
+ 
+    def get_color(self, value):
+        if not self.rising:
+            value = self.max - value + self.min
+        return self.fill_color
+ 
+ 
+data = {
+    'viteza': '',
+    'tempBatHV': '',
+    'socHV': '',
+    'socLV': '',
+    'tempBatLV': '',
+    'tempMot1': '',
+    'tempMot2': '',
+    'tempCont1': '',
+    'tempCont2': ''
+}
+ 
+ 
+def button_callback():
+    print("buttonpush")
+ 
+ 
+GPIO.setwarnings(False)
+GPIO.setmode(GPIO.BOARD)
+GPIO.setup(10, GPIO.IN, pull_up_down=GPIO.PUD_DOWN)
+ 
+if __name__ == "__main__":
+    # can = CANread(channel='can0')
+    app = SampleApp()
+    app.mainloop()
